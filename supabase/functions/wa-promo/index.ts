@@ -48,13 +48,21 @@ async function allPhones(table: string) {
   }
 }
 
+// Envoi avec nouvel essai si WasenderAPI demande d'attendre (429, ex. « 1 message toutes les 5 s »)
 async function sendText(to: string, text: string) {
-  const res = await fetch("https://www.wasenderapi.com/api/send-message", {
-    method: "POST",
-    headers: { Authorization: "Bearer " + API_KEY, "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ to, text }),
-  });
-  if (!res.ok) throw new Error(`WasenderAPI ${res.status}: ${await res.text()}`);
+  for (let attempt = 1; ; attempt++) {
+    const res = await fetch("https://www.wasenderapi.com/api/send-message", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + API_KEY, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ to, text }),
+    });
+    if (res.ok) return;
+    const body = await res.text();
+    if (res.status !== 429 || attempt >= 6) throw new Error(`WasenderAPI ${res.status}: ${body}`);
+    let wait = 6;
+    try { wait = Math.max(Number(JSON.parse(body).retry_after) || 0, 5) + 1; } catch {}
+    await new Promise((r) => setTimeout(r, (wait + Math.random() * 4) * 1000));
+  }
 }
 
 async function handleWebhook(payload: any) {
