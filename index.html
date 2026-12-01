@@ -145,8 +145,9 @@ td.msg{white-space:pre-wrap;max-width:320px}
         <label data-need="spent">Total dépensé min (Dh)<input id="fSpentMin" type="number" min="0"></label>
         <label data-need="spent">Total dépensé max (Dh)<input id="fSpentMax" type="number" min="0"></label>
         <label data-need="mode">Mode de commande<select id="fMode"><option value="">Tous</option></select></label>
-        <label>Nombre max de contacts (les plus récents d’abord)<input id="fLimit" type="number" min="0" placeholder="ex : 100"></label>
+        <label>Nombre de contacts pour cette campagne (les plus récents d’abord)<input id="fLimit" type="number" min="0" placeholder="ex : 100"></label>
       </div>
+      <label class="row sm" style="margin-top:10px"><input id="fSkip" type="checkbox" checked style="width:auto"> Exclure les clients déjà contactés lors des campagnes précédentes</label>
       <div id="filterInfo" class="info"></div>
     </div>
 
@@ -486,6 +487,10 @@ function applyFilters() {
   const q = { dMin: val('fDaysMin'), dMax: val('fDaysMax'), oMin: val('fOrdMin'), oMax: val('fOrdMax'), sMin: val('fSpentMin'), sMax: val('fSpentMax'), mode: $('fMode').value, limit: val('fLimit') };
   const active = $('filterCard').hidden ? false : Object.entries(q).some(([k, v]) => v !== null && v !== '');
   let list = rawContacts;
+  const contacted = new Set(arState?.contacted || []);
+  const skip = $('fSkip').checked && contacted.size > 0;
+  let skipped = 0;
+  if (skip) { const before = uniqueValid(list).length; list = list.filter((c) => !contacted.has(normalizePhone(c.phone))); skipped = before - uniqueValid(list).length; }
   if (active) {
     list = rawContacts.filter((c) => {
       if (det.date && (q.dMin !== null || q.dMax !== null)) {
@@ -512,12 +517,15 @@ function applyFilters() {
   }
   setContacts(list, rawCols, rawSource);
   const total = uniqueValid(rawContacts).length;
-  $('filterInfo').innerHTML = active
-    ? `<b>${validCount}</b> client(s) sélectionné(s) sur ${total}.` + (validCount > 150 ? '<br><span class="warn">⚠️ Beaucoup de messages pour un numéro qui a déjà été bloqué : utilisez « Nombre max de contacts » pour envoyer par lots (ex : 100 par jour).</span>' : '')
-    : `Aucun filtre : les ${total} clients sont sélectionnés.`;
+  const skipTxt = skip ? `<br>${skipped} client(s) déjà contacté(s) exclu(s).` : '';
+  const warn = validCount > 150 ? '<br><span class="warn">⚠️ Beaucoup de messages pour un numéro qui a déjà été bloqué : indiquez un nombre de contacts (ex : 100) et relancez une campagne chaque jour.</span>' : '';
+  $('filterInfo').innerHTML = (active || skip)
+    ? `<b>${validCount}</b> client(s) sélectionné(s) sur ${total}.${skipTxt}${warn}`
+    : `Aucun filtre : les ${total} clients sont sélectionnés.${warn}`;
 }
 FIELDS.forEach((id) => ($(id).oninput = applyFilters));
 $('fMode').onchange = applyFilters;
+$('fSkip').onchange = applyFilters;
 $('presets').onclick = (e) => {
   const p = e.target.dataset?.p; if (!p) return;
   const set = (o) => { FIELDS.forEach((id) => ($(id).value = o[id] ?? '')); $('fMode').value = ''; };

@@ -37,6 +37,17 @@ const normPhone = (p: string) => {
   return d ? "+" + d : "";
 };
 
+// Lit toute une colonne par pages de 1000 (limite par défaut de Supabase)
+async function allPhones(table: string) {
+  const out: string[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await db.from(table).select("phone").order("phone").range(from, from + 999);
+    if (error) throw error;
+    out.push(...(data ?? []).map((r) => r.phone));
+    if (!data || data.length < 1000) return out;
+  }
+}
+
 async function sendText(to: string, text: string) {
   const res = await fetch("https://www.wasenderapi.com/api/send-message", {
     method: "POST",
@@ -124,17 +135,18 @@ Deno.serve(async (req) => {
   const action = new URL(req.url).searchParams.get("action") ?? "";
 
   if (req.method === "GET" && action === "status") {
-    const [{ data: cfg }, optouts, recipients, sent] = await Promise.all([
+    const [{ data: cfg }, optouts, contacted, sent] = await Promise.all([
       db.from("wa_config").select("reply_text, stop_reply_text, active").eq("id", 1).single(),
-      db.from("wa_optouts").select("phone"),
-      db.from("wa_recipients").select("phone", { count: "exact", head: true }),
+      allPhones("wa_optouts"),
+      allPhones("wa_recipients"),
       db.from("wa_recipients").select("phone", { count: "exact", head: true }).not("promo_sent_at", "is", null),
     ]);
     if (!cfg) return json({ error: "Tables absentes : exécutez supabase/sql/wa_promo.sql" }, 500);
     return json({
       config: cfg,
-      optouts: (optouts.data ?? []).map((r) => r.phone),
-      recipients: recipients.count ?? 0,
+      optouts,
+      recipients: contacted.length,
+      contacted,
       promoSent: sent.count ?? 0,
     });
   }
