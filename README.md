@@ -14,6 +14,18 @@ Plateforme web pour envoyer un message WhatsApp personnalisé à une liste de nu
 - Pause automatique si la session WhatsApp est déconnectée ou après 5 échecs d’affilée.
 - Accès protégé par mot de passe.
 
+## Réponse automatique (code promo)
+
+Le premier message ne contient pas le code : le client répond (« OUI »…) et reçoit automatiquement le code, une seule fois. S’il répond `STOP`, il est désinscrit et exclu des campagnes suivantes. Ça augmente le taux de réponse, ce qui limite le risque de blocage.
+
+Fonctionnement : WasenderAPI (webhook) → Supabase Edge Function `wa-promo` (`supabase/functions/wa-promo`) → réponse via WasenderAPI. La page enregistre chaque numéro contacté avant l’envoi.
+
+Installation (une fois) :
+1. Supabase → SQL Editor : exécuter `supabase/sql/wa_promo.sql`.
+2. Supabase → Edge Functions → Secrets : `WASENDER_API_KEY` (clé API de la session) et `WASENDER_WEBHOOK_SECRET` (le « Webhook Secret » de WasenderAPI).
+3. WasenderAPI → Webhook : Payload URL `https://pbyoxfxngfutoiqjirkx.supabase.co/functions/v1/wa-promo`, cocher `messages-personal.received`, activer, enregistrer.
+4. Sur la page : carte « Réponse automatique », écrire le message avec le code, cocher « Activer », Enregistrer.
+
 ## ⚠️ Avant d’envoyer
 
 WasenderAPI se connecte à WhatsApp via un QR code (comme WhatsApp Web), pas via l’API officielle de Meta. WhatsApp peut **bannir le numéro** s’il détecte des envois massifs.

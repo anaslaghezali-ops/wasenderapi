@@ -134,6 +134,22 @@ td.msg{white-space:pre-wrap;max-width:320px}
     </div>
 
     <div class="card">
+      <h2><span class="step">★</span> Réponse automatique (code promo)</h2>
+      <p class="muted">Quand un client de la campagne répond (n’importe quoi), il reçoit automatiquement ce message, <b>une seule fois</b>. S’il répond <code>STOP</code>, il est désinscrit et exclu des prochaines campagnes. Astuce : dans le message de l’étape 2, ne mettez pas le code, écrivez plutôt « Répondez OUI pour recevoir votre code ».</p>
+      <label class="row sm" style="margin-bottom:8px"><input id="arActive" type="checkbox" style="width:auto"> Activer la réponse automatique</label>
+      <textarea id="arReply" rows="4" placeholder="Voici votre code : CHICK20 🍗 Valable jusqu’au 31/12 dans tous nos restaurants ChickNSter."></textarea>
+      <details>
+        <summary>Message envoyé après un STOP</summary>
+        <textarea id="arStop" rows="2"></textarea>
+      </details>
+      <div class="row" style="margin-top:8px">
+        <button id="arSave" class="small primary" type="button">Enregistrer</button>
+        <button id="arRefresh" class="small" type="button">Actualiser</button>
+      </div>
+      <p id="arMsg" class="sm"></p>
+    </div>
+
+    <div class="card">
       <h2><span class="step">3</span> Rythme d’envoi</h2>
       <p class="muted">Lent et irrégulier = moins de risque de blocage du numéro.</p>
       <div class="grid">
@@ -244,6 +260,63 @@ async function sendText(to, text) {
   throw Object.assign(new Error(msg), { status: res.status });
 }
 
+// ================== Réponse automatique (Supabase Edge Function) ==================
+const AR_URL = 'https://pbyoxfxngfutoiqjirkx.supabase.co/functions/v1/wa-promo';
+let arState = null; // { config, optouts, recipients, promoSent }
+
+async function arCall(action, method = 'GET', body) {
+  const key = store.get(LS_KEY);
+  if (!key) throw new Error('Clé API manquante (étape 0).');
+  let res;
+  try {
+    res = await fetch(AR_URL + '?action=' + action, {
+      method,
+      headers: { 'x-api-key': key, 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch { throw new Error('Serveur de réponse automatique injoignable.'); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+  return data;
+}
+
+async function arLoad() {
+  const m = $('arMsg');
+  if (!store.get(LS_KEY)) { m.className = 'sm muted'; m.textContent = 'Ajoutez la clé API pour charger la configuration.'; return; }
+  m.className = 'sm muted'; m.textContent = 'Chargement…';
+  try {
+    arState = await arCall('status');
+    $('arActive').checked = !!arState.config.active;
+    $('arReply').value = arState.config.reply_text || '';
+    $('arStop').value = arState.config.stop_reply_text || '';
+    m.className = 'sm ok';
+    m.textContent = `● Connecté · ${arState.recipients} client(s) contacté(s) · ${arState.promoSent} code(s) envoyé(s) · ${arState.optouts.length} désinscrit(s)`;
+  } catch (e) { arState = null; m.className = 'sm error'; m.textContent = e.message; }
+  if (typeof setContacts === 'function' && contacts.length) setContacts(contacts, columns, 'le fichier');
+}
+$('arRefresh').onclick = arLoad;
+$('arSave').onclick = async () => {
+  const m = $('arMsg');
+  if ($('arActive').checked && !$('arReply').value.trim()) { m.className = 'sm error'; m.textContent = 'Écrivez le message avec le code promo.'; return; }
+  try {
+    await arCall('config', 'POST', { active: $('arActive').checked, reply_text: $('arReply').value.trim(), stop_reply_text: $('arStop').value.trim() });
+    await arLoad();
+    m.textContent = 'Enregistré ✔ ' + m.textContent;
+  } catch (e) { m.className = 'sm error'; m.textContent = e.message; }
+};
+
+// Enregistre les numéros contactés (file d'attente, réessaie plus tard en cas d'échec)
+async function arFlush() {
+  if (!camp?.toRegister?.length) return;
+  const phones = camp.toRegister.slice();
+  try {
+    await arCall('recipients', 'POST', { phones, campaign: camp.name });
+    camp.toRegister = camp.toRegister.filter((p) => !phones.includes(p));
+    saveCamp();
+  } catch {}
+}
+setInterval(arFlush, 60000);
+
 // ================== Clé API ==================
 function refreshKey() {
   const has = !!store.get(LS_KEY);
@@ -259,6 +332,7 @@ $('saveKey').onclick = () => {
   $('apiKey').value = '';
   $('keyMsg').textContent = '';
   refreshKey();
+  arLoad();
 };
 
 // ================== Contacts ==================
@@ -282,20 +356,24 @@ function rowsToContacts(rows) {
 
 function uniqueValid(list) {
   const seen = new Set(), out = [];
-  for (const c of list) { const p = normalizePhone(c.phone); if (p && !seen.has(p)) { seen.add(p); out.push({ ...c, phone: p }); } }
+  const optouts = new Set(arState?.optouts || []);
+  for (const c of list) { const p = normalizePhone(c.phone); if (p && !seen.has(p) && !optouts.has(p)) { seen.add(p); out.push({ ...c, phone: p }); } }
   return out;
 }
+const optedOutIn = (list) => { const o = new Set(arState?.optouts || []); return new Set(list.map((c) => normalizePhone(c.phone)).filter((p) => p && o.has(p))).size; };
 
 function setContacts(list, cols, source) {
   contacts = list; columns = cols;
   const valid = uniqueValid(list);
   validCount = valid.length;
   const invalid = list.filter((c) => !normalizePhone(c.phone));
-  const dup = list.length - invalid.length - valid.length;
+  const stopped = optedOutIn(list);
+  const dup = list.length - invalid.length - valid.length - stopped;
   $('contactsInfo').hidden = false;
   $('contactsInfo').innerHTML =
     `<b>${validCount}</b> numéro(s) valide(s) depuis ${esc(source)}` +
     (dup ? ` · ${dup} doublon(s) ignoré(s)` : '') +
+    (stopped ? ` · ${stopped} désinscrit(s) (STOP) exclu(s)` : '') +
     (invalid.length ? `<br><span class="warn">${invalid.length} invalide(s) ignoré(s), ex : ${invalid.slice(0, 5).map((c) => esc(c.phone || '(vide)')).join(', ')}</span>` : '') +
     (cols.length ? `<br>Colonnes : ${cols.map((c) => `<code>{${esc(c)}}</code>`).join(' ')}` : '') +
     (!validCount ? '<br><span class="warn">Aucun numéro valide trouvé.</span>' : '');
@@ -390,13 +468,15 @@ function canLaunch() { $('launch').disabled = !(validCount && $('template').valu
 
 $('launch').onclick = () => {
   if (!store.get(LS_KEY)) return alert('Ajoutez d’abord la clé API (étape 0).');
+  if (!arState && !confirm('La réponse automatique (code promo / STOP) n’est pas connectée : les réponses des clients ne seront pas traitées et les désinscrits ne sont pas exclus.\n\nContinuer quand même ?')) return;
+  if (arState && !arState.config.active && !confirm('La réponse automatique est désactivée : les clients qui répondent ne recevront pas le code.\n\nContinuer quand même ?')) return;
   if (!confirm(`Envoyer ce message à ${validCount} contact(s) ?\n\nGardez cet onglet ouvert pendant l’envoi.`)) return;
   camp = {
     name: $('campName').value.trim() || 'Campagne du ' + new Date().toLocaleString('fr-FR'),
     template: $('template').value,
     settings: settings(),
     contacts: uniqueValid(contacts).map(({ phone, ...fields }) => ({ phone, fields, status: 'pending', error: null, sentAt: null, text: null })),
-    status: 'paused', lastError: null, nextAt: null, sentRun: 0,
+    status: 'paused', lastError: null, nextAt: null, sentRun: 0, toRegister: [],
   };
   saveCamp();
   start();
@@ -456,6 +536,9 @@ async function loop() {
     let tries = 0, outcome = null;
     while (live() && !outcome) {
       try {
+        // Enregistrer le numéro AVANT l'envoi, pour qu'une réponse rapide du client soit bien reconnue
+        if (!(camp.toRegister ||= []).includes(c.phone)) { camp.toRegister.push(c.phone); saveCamp(); }
+        await arFlush();
         await sendText(c.phone, text);
         Object.assign(c, { status: 'sent', sentAt: new Date().toISOString(), text, error: null });
         outcome = 'sent';
@@ -512,7 +595,7 @@ function detail() {
 }
 
 // ================== Démarrage ==================
-chips(); refreshKey(); loadCamp(); ui();
+chips(); refreshKey(); loadCamp(); ui(); arLoad(); arFlush();
 </script>
 </body>
 </html>
