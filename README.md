@@ -23,7 +23,7 @@ Fonctionnement : WasenderAPI (webhook) → Supabase Edge Function `wa-promo` (`s
 Installation (une fois) :
 1. Supabase → SQL Editor : exécuter `supabase/sql/wa_promo.sql`.
 2. Supabase → Edge Functions → Secrets : `WASENDER_API_KEY` (clé API de la session) et `WASENDER_WEBHOOK_SECRET` (le « Webhook Secret » de WasenderAPI).
-3. WasenderAPI → Webhook : Payload URL `https://pbyoxfxngfutoiqjirkx.supabase.co/functions/v1/wa-promo`, cocher `messages-personal.received`, activer, enregistrer.
+3. WasenderAPI → Webhook : Payload URL `https://yfrqiqlyvlllhttfrzhs.supabase.co/functions/v1/wa-promo`, cocher `messages-personal.received`, activer, enregistrer.
 4. Sur la page : carte « Réponse automatique », écrire le message avec le code, cocher « Activer », Enregistrer.
 
 ## ⚠️ Avant d’envoyer
