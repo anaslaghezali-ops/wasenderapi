@@ -137,7 +137,7 @@ td.msg{white-space:pre-wrap;max-width:320px}
       <h2><span class="step">★</span> Réponse automatique (code promo)</h2>
       <p class="muted">Quand un client de la campagne répond (n’importe quoi), il reçoit automatiquement ce message, <b>une seule fois</b>. S’il répond <code>STOP</code>, il est désinscrit et exclu des prochaines campagnes. Astuce : dans le message de l’étape 2, ne mettez pas le code, écrivez plutôt « Répondez OUI pour recevoir votre code ».</p>
       <label class="row sm" style="margin-bottom:8px"><input id="arActive" type="checkbox" style="width:auto"> Activer la réponse automatique</label>
-      <textarea id="arReply" rows="4" placeholder="Voici votre code : CHICK20 🍗 Valable jusqu’au 31/12 dans tous nos restaurants ChickNSter."></textarea>
+      <textarea id="arReply" rows="4" placeholder="(vide) Exemple : Voici votre code : CHICK20 🍗 Valable jusqu’au 31/12 dans tous nos restaurants ChickNSter."></textarea>
       <details>
         <summary>Message envoyé après un STOP</summary>
         <textarea id="arStop" rows="2"></textarea>
@@ -469,6 +469,7 @@ function canLaunch() { $('launch').disabled = !(validCount && $('template').valu
 $('launch').onclick = () => {
   if (!store.get(LS_KEY)) return alert('Ajoutez d’abord la clé API (étape 0).');
   if (!arState && !confirm('La réponse automatique (code promo / STOP) n’est pas connectée : les réponses des clients ne seront pas traitées et les désinscrits ne sont pas exclus.\n\nContinuer quand même ?')) return;
+  if (arState?.config.active && !arState.config.reply_text.trim()) return alert('La réponse automatique est activée mais le message avec le code est vide : écrivez-le dans la carte « Réponse automatique » puis cliquez Enregistrer.');
   if (arState && !arState.config.active && !confirm('La réponse automatique est désactivée : les clients qui répondent ne recevront pas le code.\n\nContinuer quand même ?')) return;
   if (!confirm(`Envoyer ce message à ${validCount} contact(s) ?\n\nGardez cet onglet ouvert pendant l’envoi.`)) return;
   camp = {
