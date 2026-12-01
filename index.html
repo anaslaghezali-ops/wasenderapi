@@ -125,6 +125,31 @@ td.msg{white-space:pre-wrap;max-width:320px}
       <div id="contactsInfo" class="info" hidden></div>
     </div>
 
+    <div class="card" id="filterCard" hidden>
+      <h2><span class="step">⚲</span> Filtres</h2>
+      <p class="muted">Choisissez à qui envoyer. Les filtres s’additionnent (les clients doivent tous les respecter). Laissez une case vide pour ne pas filtrer.</p>
+      <div class="chips" id="presets">
+        <button type="button" class="chip" data-p="all">Tout le monde</button>
+        <button type="button" class="chip" data-p="inactive6">Inactifs depuis 6 mois+</button>
+        <button type="button" class="chip" data-p="winback">À reconquérir (2+ cmd, 3 à 12 mois)</button>
+        <button type="button" class="chip" data-p="recent">Récents (moins de 30 j)</button>
+        <button type="button" class="chip" data-p="loyal">Fidèles (5+ commandes)</button>
+        <button type="button" class="chip" data-p="once">Une seule commande</button>
+        <button type="button" class="chip" data-p="big">Gros clients (1 000 Dh+)</button>
+      </div>
+      <div class="grid">
+        <label data-need="date">Dernière commande il y a au moins… (jours)<input id="fDaysMin" type="number" min="0"></label>
+        <label data-need="date">…et au plus (jours)<input id="fDaysMax" type="number" min="0"></label>
+        <label data-need="orders">Nombre de commandes min<input id="fOrdMin" type="number" min="0"></label>
+        <label data-need="orders">Nombre de commandes max<input id="fOrdMax" type="number" min="0"></label>
+        <label data-need="spent">Total dépensé min (Dh)<input id="fSpentMin" type="number" min="0"></label>
+        <label data-need="spent">Total dépensé max (Dh)<input id="fSpentMax" type="number" min="0"></label>
+        <label data-need="mode">Mode de commande<select id="fMode"><option value="">Tous</option></select></label>
+        <label>Nombre max de contacts (les plus récents d’abord)<input id="fLimit" type="number" min="0" placeholder="ex : 100"></label>
+      </div>
+      <div id="filterInfo" class="info"></div>
+    </div>
+
     <div class="card">
       <h2><span class="step">2</span> Message</h2>
       <div id="chips" class="chips"></div>
@@ -292,7 +317,7 @@ async function arLoad() {
     m.className = 'sm ok';
     m.textContent = `● Connecté · ${arState.recipients} client(s) contacté(s) · ${arState.promoSent} code(s) envoyé(s) · ${arState.optouts.length} désinscrit(s)`;
   } catch (e) { arState = null; m.className = 'sm error'; m.textContent = e.message; }
-  if (typeof setContacts === 'function' && contacts.length) setContacts(contacts, columns, 'le fichier');
+  if (typeof applyFilters === 'function' && rawContacts.length) applyFilters();
 }
 $('arRefresh').onclick = arLoad;
 $('arSave').onclick = async () => {
@@ -337,7 +362,7 @@ $('saveKey').onclick = () => {
 
 // ================== Contacts ==================
 let contacts = [], columns = [], validCount = 0;
-const PHONE_HEADER = /^(tel|telephone|phone|numero|num|n°|no|mobile|gsm|whatsapp|portable|contact)/;
+const PHONE_HEADER = /^(tel|telephone|phone|numero|num|n°|no|mobile|gsm|whatsapp|portable|contact)(?![a-z])/;
 
 function rowsToContacts(rows) {
   rows = rows.filter((r) => r && r.some((c) => String(c ?? '').trim() !== ''));
@@ -346,7 +371,10 @@ function rowsToContacts(rows) {
   const header = !first.some((c) => normalizePhone(c));
   const headers = header ? first.map((h, i) => normKey(h) || 'colonne_' + (i + 1)) : first.map((_, i) => (i === 0 ? 'telephone' : i === 1 ? 'prenom' : 'colonne_' + (i + 1)));
   const data = header ? rows.slice(1) : rows;
-  let pi = headers.findIndex((h) => PHONE_HEADER.test(h));
+  // Colonne de numéros : parmi les en-têtes qui ressemblent à « téléphone », celle qui contient le plus de vrais numéros
+  const score = (i) => data.filter((r) => normalizePhone(r[i])).length;
+  let pi = -1, bestH = 0;
+  headers.forEach((h, i) => { if (PHONE_HEADER.test(h)) { const n = score(i); if (n > bestH) { bestH = n; pi = i; } } });
   if (pi < 0) { let best = 0; headers.forEach((_, i) => { const n = data.filter((r) => normalizePhone(r[i])).length; if (n > best) { best = n; pi = i; } }); }
   if (pi < 0) return { list: [], cols: [] };
   const cols = headers.filter((_, i) => i !== pi);
@@ -388,7 +416,7 @@ $('file').onchange = async (e) => {
     const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', raw: false });
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' });
     const { list, cols } = rowsToContacts(rows);
-    setContacts(list, cols, f.name);
+    loadList(list, cols, f.name);
   } catch (err) {
     $('contactsInfo').hidden = false;
     $('contactsInfo').innerHTML = `<span class="warn">Impossible de lire le fichier : ${esc(err.message)}</span>`;
@@ -397,7 +425,114 @@ $('file').onchange = async (e) => {
 $('usePaste').onclick = () => {
   const rows = $('paste').value.split(/\r?\n/).map((l) => l.split(/[;\t,]/).map((x) => x.trim()));
   const { list, cols } = rowsToContacts(rows);
-  setContacts(list, cols, 'la liste collée');
+  loadList(list, cols, 'la liste collée');
+};
+
+// ================== Filtres ==================
+let rawContacts = [], rawCols = [], rawSource = '';
+const DAY = 86400000;
+function parseDate(v) {
+  const s = String(v ?? '').trim(); if (!s) return null;
+  let m = s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})(?:[ T](\d{1,2}):(\d{2}))?/);
+  if (m) { let y = +m[3]; if (y < 100) y += 2000; return new Date(y, m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0)); }
+  m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return new Date(+m[1], m[2] - 1, +m[3]);
+  return null;
+}
+function parseNum(v) {
+  let s = String(v ?? '').replace(/[^\d.,-]/g, ''); if (!s) return null;
+  if (s.includes('.') && s.includes(',')) s = s.lastIndexOf('.') > s.lastIndexOf(',') ? s.replace(/,/g, '') : s.replace(/\./g, '').replace(',', '.');
+  else if (s.includes(',')) s = /,\d{1,2}$/.test(s) ? s.replace(',', '.') : s.replace(/,/g, '');
+  const n = Number(s); return Number.isFinite(n) ? n : null;
+}
+// Repère les colonnes utiles quel que soit leur nom exact
+function detectCols(cols) {
+  const f = (re) => cols.find((c) => re.test(c)) || null;
+  return {
+    date: f(/^(last_?order|derniere_?commande|date_?derniere|dernier)/),
+    orders: f(/^(commandes|nb_?commandes|orders|nombre_?de_?commandes)$/),
+    spent: f(/^(total_?depense|total|montant|ca|spent)/),
+    modes: ['livraison', 'a_emporter', 'sur_place', 'par_carte_bancaire', 'en_especes'].filter((c) => cols.includes(c)),
+  };
+}
+const MODE_LABEL = { livraison: 'A commandé en livraison', a_emporter: 'A commandé à emporter', sur_place: 'A commandé sur place', par_carte_bancaire: 'A payé par carte', en_especes: 'A payé en espèces' };
+let det = { date: null, orders: null, spent: null, modes: [] };
+
+function loadList(list, cols, source) {
+  // Ajoute {prenom} = premier mot de {nom} si le fichier n'a pas de colonne prénom
+  if (!cols.includes('prenom') && cols.includes('nom')) {
+    list = list.map((c) => ({ ...c, prenom: String(c.nom || '').trim().split(/\s+/)[0] || '' }));
+    cols = [...cols, 'prenom'];
+  }
+  rawContacts = list; rawCols = cols; rawSource = source;
+  det = detectCols(cols);
+  const has = { date: !!det.date, orders: !!det.orders, spent: !!det.spent, mode: det.modes.length > 0 };
+  $('filterCard').hidden = !(has.date || has.orders || has.spent || has.mode);
+  document.querySelectorAll('#filterCard [data-need]').forEach((l) => (l.hidden = !has[l.dataset.need]));
+  $('fMode').innerHTML = '<option value="">Tous</option>' + det.modes.map((m) => `<option value="${m}">${MODE_LABEL[m]}</option>`).join('');
+  document.querySelectorAll('#presets .chip').forEach((b) => {
+    const p = b.dataset.p;
+    b.hidden = (['inactive6', 'recent'].includes(p) && !has.date) || (['loyal', 'once'].includes(p) && !has.orders) || (p === 'winback' && !(has.date && has.orders)) || (p === 'big' && !has.spent);
+  });
+  applyFilters();
+}
+
+const FIELDS = ['fDaysMin', 'fDaysMax', 'fOrdMin', 'fOrdMax', 'fSpentMin', 'fSpentMax', 'fLimit'];
+const val = (id) => { const v = String($(id).value).trim(); return v === '' ? null : Number(v); };
+
+function applyFilters() {
+  if (!rawContacts.length) return setContacts([], rawCols, rawSource);
+  const now = Date.now();
+  const q = { dMin: val('fDaysMin'), dMax: val('fDaysMax'), oMin: val('fOrdMin'), oMax: val('fOrdMax'), sMin: val('fSpentMin'), sMax: val('fSpentMax'), mode: $('fMode').value, limit: val('fLimit') };
+  const active = $('filterCard').hidden ? false : Object.entries(q).some(([k, v]) => v !== null && v !== '');
+  let list = rawContacts;
+  if (active) {
+    list = rawContacts.filter((c) => {
+      if (det.date && (q.dMin !== null || q.dMax !== null)) {
+        const d = parseDate(c[det.date]); if (!d) return false;
+        const days = (now - d) / DAY;
+        if (q.dMin !== null && days < q.dMin) return false;
+        if (q.dMax !== null && days > q.dMax) return false;
+      }
+      if (det.orders && (q.oMin !== null || q.oMax !== null)) {
+        const n = parseNum(c[det.orders]); if (n === null) return false;
+        if (q.oMin !== null && n < q.oMin) return false;
+        if (q.oMax !== null && n > q.oMax) return false;
+      }
+      if (det.spent && (q.sMin !== null || q.sMax !== null)) {
+        const n = parseNum(c[det.spent]); if (n === null) return false;
+        if (q.sMin !== null && n < q.sMin) return false;
+        if (q.sMax !== null && n > q.sMax) return false;
+      }
+      if (q.mode && !((parseNum(c[q.mode]) || 0) > 0)) return false;
+      return true;
+    });
+    if (det.date) list = [...list].sort((a, b) => (parseDate(b[det.date]) || 0) - (parseDate(a[det.date]) || 0));
+    if (q.limit) list = uniqueValid(list).slice(0, q.limit);
+  }
+  setContacts(list, rawCols, rawSource);
+  const total = uniqueValid(rawContacts).length;
+  $('filterInfo').innerHTML = active
+    ? `<b>${validCount}</b> client(s) sélectionné(s) sur ${total}.` + (validCount > 150 ? '<br><span class="warn">⚠️ Beaucoup de messages pour un numéro qui a déjà été bloqué : utilisez « Nombre max de contacts » pour envoyer par lots (ex : 100 par jour).</span>' : '')
+    : `Aucun filtre : les ${total} clients sont sélectionnés.`;
+}
+FIELDS.forEach((id) => ($(id).oninput = applyFilters));
+$('fMode').onchange = applyFilters;
+$('presets').onclick = (e) => {
+  const p = e.target.dataset?.p; if (!p) return;
+  const set = (o) => { FIELDS.forEach((id) => ($(id).value = o[id] ?? '')); $('fMode').value = ''; };
+  const limit = $('fLimit').value;
+  ({
+    all: () => set({}),
+    inactive6: () => set({ fDaysMin: 180 }),
+    winback: () => set({ fDaysMin: 90, fDaysMax: 365, fOrdMin: 2 }),
+    recent: () => set({ fDaysMax: 30 }),
+    loyal: () => set({ fOrdMin: 5 }),
+    once: () => set({ fOrdMax: 1 }),
+    big: () => set({ fSpentMin: 1000 }),
+  })[p]();
+  if (p !== 'all') $('fLimit').value = limit;
+  applyFilters();
 };
 
 // ================== Message ==================
